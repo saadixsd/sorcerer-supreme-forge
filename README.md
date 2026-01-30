@@ -1,5 +1,7 @@
 # Sorcerer Supreme: 2-Hand Forge
 
+Hand-tracking 3D forge (Dr. Strange style) – Three.js + MediaPipe
+
 A browser-based hand-tracking experience inspired by Doctor Strange. Control a glowing, multi-layer mystical forge with your hands using your webcam—no installation required.
 
 ![HTML](https://img.shields.io/badge/HTML5-E34F26?style=flat&logo=html5&logoColor=white)
