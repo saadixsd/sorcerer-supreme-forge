@@ -2,206 +2,504 @@
 <html lang="en">
 <head>
     <meta charset="UTF-8">
+    <meta name="viewport" content="width=device-width, initial-scale=1.0">
     <title>Sorcerer Supreme: 2-Hand Forge</title>
     <style>
-        body { margin: 0; overflow: hidden; background-color: #000; }
-        #input_video { position: absolute; visibility: hidden; width: 1px; height: 1px; }
-        #hud {
-            position: absolute; top: 30px; width: 100%; text-align: center;
-            color: #ffaa00; font-family: 'Garamond', serif; pointer-events: none;
-            text-transform: uppercase; letter-spacing: 6px; font-weight: bold;
-            text-shadow: 0 0 20px #ff4400; filter: brightness(1.2);
+        * { margin: 0; padding: 0; box-sizing: border-box; }
+        body { overflow: hidden; background: #000; font-family: 'Georgia', serif; }
+
+        /* Mirror the webcam so it feels natural */
+        #input_video {
+            position: absolute;
+            visibility: hidden;
+            width: 1px; height: 1px;
         }
+
+        /* Live mirrored camera feed as background */
+        #camera_canvas {
+            position: absolute;
+            top: 0; left: 0;
+            width: 100%; height: 100%;
+            transform: scaleX(-1); /* Mirror so hands feel natural */
+            opacity: 0.35;
+            object-fit: cover;
+        }
+
+        #three_canvas {
+            position: absolute;
+            top: 0; left: 0;
+            width: 100%; height: 100%;
+            pointer-events: none;
+        }
+
+        #hud {
+            position: absolute;
+            top: 24px; left: 0; right: 0;
+            text-align: center;
+            color: #ffaa00;
+            font-family: 'Garamond', 'Georgia', serif;
+            pointer-events: none;
+            text-transform: uppercase;
+            letter-spacing: 5px;
+            font-weight: bold;
+            font-size: 14px;
+            text-shadow: 0 0 20px #ff6600, 0 0 40px #ff4400;
+            z-index: 10;
+        }
+        #hud .sub {
+            font-size: 11px;
+            opacity: 0.6;
+            letter-spacing: 3px;
+            margin-top: 6px;
+        }
+
+        #status {
+            position: absolute;
+            bottom: 24px; left: 0; right: 0;
+            text-align: center;
+            color: #ff8800;
+            font-size: 12px;
+            letter-spacing: 3px;
+            text-transform: uppercase;
+            opacity: 0.7;
+            z-index: 10;
+            pointer-events: none;
+            text-shadow: 0 0 10px #ff4400;
+        }
+
+        /* Hand detected indicator dots */
+        #hand_indicators {
+            position: absolute;
+            top: 80px; left: 0; right: 0;
+            display: flex;
+            justify-content: center;
+            gap: 20px;
+            z-index: 10;
+            pointer-events: none;
+        }
+        .hand_dot {
+            width: 8px; height: 8px;
+            border-radius: 50%;
+            background: #333;
+            border: 1px solid #666;
+            transition: background 0.2s, box-shadow 0.2s;
+        }
+        .hand_dot.active {
+            background: #ffaa00;
+            box-shadow: 0 0 10px #ff6600, 0 0 20px #ff4400;
+        }
+        .hand_dot_label {
+            font-size: 9px;
+            color: #666;
+            text-align: center;
+            letter-spacing: 2px;
+            margin-top: 4px;
+            text-transform: uppercase;
+        }
+        .hand_dot_wrap { text-align: center; }
     </style>
-    <script src="https://cdn.jsdelivr.net/npm/@mediapipe/hands/hands.js"></script>
-    <script src="https://cdn.jsdelivr.net/npm/@mediapipe/camera_utils/camera_utils.js"></script>
 </head>
 <body>
-    <div id="hud">Left Hand: Control Position & Tilt<br><span style="font-size:12px; opacity:0.6;">Right Hand: Pinch thumb and index to compress energy</span></div>
-    <video id="input_video" playsinline></video>
 
-    <script type="importmap">
-        {
-            "imports": {
-                "three": "https://unpkg.com/three@0.160.0/build/three.module.js",
-                "three/addons/": "https://unpkg.com/three@0.160.0/examples/jsm/"
+<div id="hud">
+    Sorcerer Supreme
+    <div class="sub">Left hand: move &amp; tilt · Right hand: pinch to forge</div>
+</div>
+
+<div id="hand_indicators">
+    <div class="hand_dot_wrap">
+        <div class="hand_dot" id="dot_left"></div>
+        <div class="hand_dot_label">Left</div>
+    </div>
+    <div class="hand_dot_wrap">
+        <div class="hand_dot" id="dot_right"></div>
+        <div class="hand_dot_label">Right</div>
+    </div>
+</div>
+
+<canvas id="camera_canvas"></canvas>
+<video id="input_video" playsinline autoplay muted></video>
+<canvas id="three_canvas"></canvas>
+
+<div id="status">Initializing camera...</div>
+
+<script src="https://cdn.jsdelivr.net/npm/@mediapipe/hands/hands.js" crossorigin="anonymous"></script>
+<script src="https://cdn.jsdelivr.net/npm/@mediapipe/camera_utils/camera_utils.js" crossorigin="anonymous"></script>
+
+<script type="importmap">
+{
+    "imports": {
+        "three": "https://unpkg.com/three@0.160.0/build/three.module.js",
+        "three/addons/": "https://unpkg.com/three@0.160.0/examples/jsm/"
+    }
+}
+</script>
+
+<script type="module">
+import * as THREE from 'three';
+import { EffectComposer } from 'three/addons/postprocessing/EffectComposer.js';
+import { RenderPass } from 'three/addons/postprocessing/RenderPass.js';
+import { UnrealBloomPass } from 'three/addons/postprocessing/UnrealBloomPass.js';
+
+const statusEl = document.getElementById('status');
+const dotLeft = document.getElementById('dot_left');
+const dotRight = document.getElementById('dot_right');
+const camCanvas = document.getElementById('camera_canvas');
+const camCtx = camCanvas.getContext('2d');
+
+// ── SCENE SETUP ──────────────────────────────────────────────
+const scene = new THREE.Scene();
+const camera = new THREE.PerspectiveCamera(55, window.innerWidth / window.innerHeight, 0.1, 1000);
+camera.position.z = 8;
+
+const renderer = new THREE.WebGLRenderer({
+    canvas: document.getElementById('three_canvas'),
+    antialias: true,
+    alpha: true
+});
+renderer.setSize(window.innerWidth, window.innerHeight);
+renderer.setPixelRatio(Math.min(window.devicePixelRatio, 2));
+
+// ── TEXTURE GENERATOR ────────────────────────────────────────
+function createProTexture(type) {
+    const size = 1024;
+    const canvas = document.createElement('canvas');
+    canvas.width = size; canvas.height = size;
+    const ctx = canvas.getContext('2d');
+    const cx = 512, cy = 512;
+
+    ctx.strokeStyle = '#ffffff';
+    ctx.shadowBlur = 30;
+    ctx.shadowColor = '#ff6600';
+    ctx.lineWidth = 6;
+
+    if (type === 'outer') {
+        // Outer ring
+        ctx.beginPath(); ctx.arc(cx, cy, 460, 0, Math.PI * 2); ctx.stroke();
+        ctx.lineWidth = 2;
+        ctx.beginPath(); ctx.arc(cx, cy, 440, 0, Math.PI * 2); ctx.stroke();
+
+        // Spoke lines for mandala feel
+        ctx.lineWidth = 1.5;
+        for (let i = 0; i < 24; i++) {
+            const a = i * (Math.PI * 2 / 24);
+            ctx.beginPath();
+            ctx.moveTo(cx + Math.cos(a) * 440, cy + Math.sin(a) * 440);
+            ctx.lineTo(cx + Math.cos(a) * 380, cy + Math.sin(a) * 380);
+            ctx.stroke();
+        }
+
+        // Rune characters around ring
+        ctx.font = 'bold 36px serif';
+        ctx.textAlign = 'center';
+        ctx.textBaseline = 'middle';
+        const runes = '᚛ᚐᚑᚒᚓᚔᚕᚖᚗᚘᚙᚚ᚛ᚐᚑᚒᚓᚔᚕᚖᚗᚘᚙᚚ';
+        for (let i = 0; i < runes.length; i++) {
+            const a = i * (Math.PI * 2 / runes.length);
+            ctx.save();
+            ctx.translate(cx + Math.cos(a) * 410, cy + Math.sin(a) * 410);
+            ctx.rotate(a + Math.PI / 2);
+            ctx.strokeText(runes[i], 0, 0);
+            ctx.restore();
+        }
+
+        // Inner decorative ring
+        ctx.lineWidth = 3;
+        ctx.beginPath(); ctx.arc(cx, cy, 320, 0, Math.PI * 2); ctx.stroke();
+        ctx.lineWidth = 1;
+        ctx.beginPath(); ctx.arc(cx, cy, 300, 0, Math.PI * 2); ctx.stroke();
+
+    } else if (type === 'geo') {
+        ctx.lineWidth = 4;
+        // Overlapping rotated squares
+        for (let i = 0; i < 12; i++) {
+            ctx.save();
+            ctx.translate(cx, cy);
+            ctx.rotate(i * Math.PI / 6);
+            ctx.strokeRect(-330, -330, 660, 660);
+            ctx.restore();
+        }
+        // Star polygon in center
+        ctx.lineWidth = 2;
+        ctx.beginPath();
+        for (let i = 0; i < 8; i++) {
+            const a = i * Math.PI / 4;
+            const r = i % 2 === 0 ? 200 : 100;
+            if (i === 0) ctx.moveTo(cx + Math.cos(a) * r, cy + Math.sin(a) * r);
+            else ctx.lineTo(cx + Math.cos(a) * r, cy + Math.sin(a) * r);
+        }
+        ctx.closePath();
+        ctx.stroke();
+
+    } else if (type === 'mid') {
+        // Middle ring — triangle geometry
+        ctx.lineWidth = 3;
+        ctx.beginPath(); ctx.arc(cx, cy, 380, 0, Math.PI * 2); ctx.stroke();
+        for (let i = 0; i < 6; i++) {
+            ctx.save();
+            ctx.translate(cx, cy);
+            ctx.rotate(i * Math.PI / 3);
+            ctx.lineWidth = 2;
+            ctx.beginPath();
+            ctx.moveTo(0, -380);
+            ctx.lineTo(330, 190);
+            ctx.lineTo(-330, 190);
+            ctx.closePath();
+            ctx.stroke();
+            ctx.restore();
+        }
+    }
+
+    return new THREE.CanvasTexture(canvas);
+}
+
+// ── SHIELD LAYERS ─────────────────────────────────────────────
+const shieldPivot = new THREE.Group();
+scene.add(shieldPivot);
+
+const layers = [];
+const config = [
+    { t: 'outer', s: 6.5, z: 0,    sp: 0.08 },
+    { t: 'geo',   s: 5.2, z: 0.15, sp: -0.18 },
+    { t: 'mid',   s: 4.0, z: 0.28, sp: 0.28 },
+    { t: 'outer', s: 3.2, z: 0.42, sp: -0.42 },
+    { t: 'geo',   s: 1.8, z: 0.55, sp: 0.55 },
+];
+
+config.forEach(c => {
+    const mesh = new THREE.Mesh(
+        new THREE.PlaneGeometry(c.s, c.s),
+        new THREE.MeshBasicMaterial({
+            map: createProTexture(c.t),
+            color: 0xff8800,
+            transparent: true,
+            blending: THREE.AdditiveBlending,
+            side: THREE.DoubleSide,
+            depthWrite: false
+        })
+    );
+    mesh.position.z = c.z;
+    shieldPivot.add(mesh);
+    layers.push({ m: mesh, sp: c.sp });
+});
+
+// ── SPARK PARTICLES ───────────────────────────────────────────
+const pCount = 1200;
+const pGeo = new THREE.BufferGeometry();
+const pPos = new Float32Array(pCount * 3);
+const pVel = new Float32Array(pCount * 3);
+for (let i = 0; i < pCount; i++) {
+    const theta = Math.random() * Math.PI * 2;
+    const r = 2.5 + Math.random() * 1.5;
+    pPos[i * 3]     = Math.cos(theta) * r;
+    pPos[i * 3 + 1] = Math.sin(theta) * r;
+    pPos[i * 3 + 2] = (Math.random() - 0.5) * 0.5;
+    pVel[i * 3]     = (Math.random() - 0.5) * 0.01;
+    pVel[i * 3 + 1] = (Math.random() - 0.5) * 0.01;
+}
+pGeo.setAttribute('position', new THREE.BufferAttribute(pPos, 3));
+const pMat = new THREE.PointsMaterial({
+    color: 0xffaa00,
+    size: 0.04,
+    blending: THREE.AdditiveBlending,
+    transparent: true,
+    opacity: 0.9
+});
+const sparks = new THREE.Points(pGeo, pMat);
+shieldPivot.add(sparks);
+
+// Burst particles (for pinch surge)
+const burstGeo = new THREE.BufferGeometry();
+const burstPos = new Float32Array(300 * 3);
+for (let i = 0; i < 300; i++) {
+    burstPos[i * 3]     = (Math.random() - 0.5) * 0.2;
+    burstPos[i * 3 + 1] = (Math.random() - 0.5) * 0.2;
+    burstPos[i * 3 + 2] = (Math.random() - 0.5) * 0.2;
+}
+burstGeo.setAttribute('position', new THREE.BufferAttribute(burstPos, 3));
+const burstMat = new THREE.PointsMaterial({
+    color: 0xffffff, size: 0.08,
+    blending: THREE.AdditiveBlending,
+    transparent: true, opacity: 0
+});
+const burst = new THREE.Points(burstGeo, burstMat);
+shieldPivot.add(burst);
+
+// ── POST PROCESSING ───────────────────────────────────────────
+const composer = new EffectComposer(renderer);
+composer.addPass(new RenderPass(scene, camera));
+const bloom = new UnrealBloomPass(
+    new THREE.Vector2(window.innerWidth, window.innerHeight),
+    2.8, 0.4, 0.05
+);
+composer.addPass(bloom);
+
+// ── HAND STATE ────────────────────────────────────────────────
+let targetScale   = 1.0;
+let currentScale  = 1.0;
+let baseBloom     = 2.8;
+let targetBloom   = 2.8;
+let burstTimer    = 0;
+let leftDetected  = false;
+let rightDetected = false;
+let lastHandTime  = 0;
+
+// Smoothed position targets
+let targetX = 0, targetY = 0;
+let targetRotY = 0, targetRotX = 0;
+
+function onResults(results) {
+    lastHandTime = performance.now();
+    leftDetected = false;
+    rightDetected = false;
+
+    // Draw camera feed to canvas (for background)
+    if (results.image) {
+        camCanvas.width  = results.image.width  || window.innerWidth;
+        camCanvas.height = results.image.height || window.innerHeight;
+        camCtx.drawImage(results.image, 0, 0, camCanvas.width, camCanvas.height);
+    }
+
+    if (!results.multiHandLandmarks || results.multiHandLandmarks.length === 0) {
+        statusEl.textContent = 'Show your hands to the camera';
+        return;
+    }
+
+    statusEl.textContent = '';
+
+    results.multiHandLandmarks.forEach((hand, idx) => {
+        // NOTE: MediaPipe flips handedness when camera is mirrored
+        // "Left" from MediaPipe = right hand visually (because camera is mirrored)
+        // We flip here to match what the user sees
+        const rawLabel = results.multiHandedness[idx].label;
+        const label = rawLabel === 'Left' ? 'Right' : 'Left'; // flip for mirror
+
+        if (label === 'Left') {
+            leftDetected = true;
+            const palm = hand[9];
+            // palm.x: 0 = right edge, 1 = left edge (mirrored camera)
+            // so (palm.x - 0.5) moves correctly: hand goes right → positive X
+            targetX    = (palm.x - 0.5) * 14;
+            targetY    = (0.5 - palm.y) * 9;
+            targetRotY = (palm.x - 0.5) * 3.0;
+            targetRotX = (palm.y - 0.5) * 3.0;
+        }
+
+        if (label === 'Right') {
+            rightDetected = true;
+            const thumb = hand[4];
+            const index = hand[8];
+            // Distance between thumb and index finger
+            const d = Math.hypot(thumb.x - index.x, thumb.y - index.y);
+
+            // Map pinch distance to scale
+            targetScale = THREE.MathUtils.mapLinear(d, 0.03, 0.35, 0.3, 3.8);
+            targetScale = Math.max(0.3, Math.min(3.8, targetScale));
+
+            // Surge bloom on tight pinch
+            if (d < 0.07) {
+                targetBloom = 9.0;
+                burstTimer  = 8; // frames of burst
+            } else {
+                targetBloom = 2.8;
             }
         }
-    </script>
+    });
 
-    <script type="module">
-        import * as THREE from 'three';
-        import { EffectComposer } from 'three/addons/postprocessing/EffectComposer.js';
-        import { RenderPass } from 'three/addons/postprocessing/RenderPass.js';
-        import { UnrealBloomPass } from 'three/addons/postprocessing/UnrealBloomPass.js';
+    dotLeft.classList.toggle('active', leftDetected);
+    dotRight.classList.toggle('active', rightDetected);
+}
 
-        // --- 1. THE PHYSICS OF MAGIC ---
-        const scene = new THREE.Scene();
-        const camera = new THREE.PerspectiveCamera(55, window.innerWidth / window.innerHeight, 0.1, 1000);
-        camera.position.z = 8;
+// ── MEDIAPIPE SETUP ───────────────────────────────────────────
+const handsDetector = new Hands({
+    locateFile: (f) => `https://cdn.jsdelivr.net/npm/@mediapipe/hands/${f}`
+});
+handsDetector.setOptions({
+    maxNumHands: 2,
+    modelComplexity: 1,
+    minDetectionConfidence: 0.65,
+    minTrackingConfidence: 0.6
+});
+handsDetector.onResults(onResults);
 
-        const renderer = new THREE.WebGLRenderer({ antialias: true, alpha: true });
-        renderer.setSize(window.innerWidth, window.innerHeight);
-        renderer.setPixelRatio(Math.min(window.devicePixelRatio, 2));
-        document.body.appendChild(renderer.domElement);
+const videoEl = document.getElementById('input_video');
+const cam = new Camera(videoEl, {
+    onFrame: async () => {
+        await handsDetector.send({ image: videoEl });
+    },
+    width: 640, height: 480
+});
 
-        // --- 2. THE TEXTURE (Dense & Gritty) ---
-        function createProTexture(type) {
-            const size = 1024;
-            const canvas = document.createElement('canvas');
-            canvas.width = size; canvas.height = size;
-            const ctx = canvas.getContext('2d');
-            const cx = 512, cy = 512;
+cam.start()
+    .then(() => { statusEl.textContent = 'Show your hands to the camera'; })
+    .catch(err => {
+        console.error(err);
+        statusEl.textContent = 'Camera access denied — please allow camera';
+    });
 
-            // Give the lines a "glowing ember" edge
-            ctx.strokeStyle = '#ffffff';
-            ctx.shadowBlur = 25; ctx.shadowColor = '#ff6600';
-            ctx.lineWidth = 6;
+// ── ANIMATION LOOP ────────────────────────────────────────────
+function animate() {
+    requestAnimationFrame(animate);
+    const t = performance.now() * 0.001;
 
-            if (type === 'outer') {
-                ctx.beginPath(); ctx.arc(cx, cy, 460, 0, Math.PI*2); ctx.stroke();
-                ctx.lineWidth = 2;
-                ctx.beginPath(); ctx.arc(cx, cy, 440, 0, Math.PI*2); ctx.stroke();
-                
-                // Detailed Glyphs
-                ctx.font = 'bold 40px serif'; ctx.textAlign = 'center';
-                const runes = "᚛ᚐᚑᚒᚓᚔᚕᚖᚗᚘᚙᚚ᚛ᚐᚑᚒᚓᚔᚕᚖᚗᚘᚙᚚ";
-                for(let i=0; i<runes.length; i++) {
-                    const a = i * (Math.PI*2/runes.length);
-                    ctx.save();
-                    ctx.translate(cx + Math.cos(a)*410, cy + Math.sin(a)*410);
-                    ctx.rotate(a + Math.PI/2);
-                    ctx.strokeText(runes[i], 0, 0);
-                    ctx.restore();
-                }
-            } else if (type === 'geo') {
-                ctx.lineWidth = 4;
-                for(let i=0; i<12; i++) {
-                    ctx.save(); ctx.translate(cx, cy); ctx.rotate(i * Math.PI/6);
-                    ctx.strokeRect(-330, -330, 660, 660);
-                    ctx.restore();
-                }
-            }
-            return new THREE.CanvasTexture(canvas);
-        }
+    // Smooth position & rotation
+    shieldPivot.position.x = THREE.MathUtils.lerp(shieldPivot.position.x, targetX, 0.12);
+    shieldPivot.position.y = THREE.MathUtils.lerp(shieldPivot.position.y, targetY, 0.12);
+    shieldPivot.rotation.y = THREE.MathUtils.lerp(shieldPivot.rotation.y, targetRotY, 0.08);
+    shieldPivot.rotation.x = THREE.MathUtils.lerp(shieldPivot.rotation.x, targetRotX, 0.08);
 
-        const shieldPivot = new THREE.Group();
-        scene.add(shieldPivot);
+    // Smooth scale
+    currentScale = THREE.MathUtils.lerp(currentScale, targetScale, 0.12);
+    shieldPivot.scale.setScalar(currentScale);
 
-        // Layers with varying speeds and slight Z-offsets
-        const layers = [];
-        const config = [
-            { t: 'outer', s: 6, z: 0, sp: 0.2 },
-            { t: 'geo', s: 4.8, z: 0.15, sp: -0.5 },
-            { t: 'outer', s: 3.5, z: 0.3, sp: 0.8 },
-            { t: 'geo', s: 2, z: 0.45, sp: -1.2 }
-        ];
+    // Bloom flicker
+    const flickerBloom = targetBloom + Math.sin(t * 22) * 0.6;
+    bloom.strength = THREE.MathUtils.lerp(bloom.strength, flickerBloom, 0.15);
 
-        config.forEach(c => {
-            const mesh = new THREE.Mesh(
-                new THREE.PlaneGeometry(c.s, c.s),
-                new THREE.MeshBasicMaterial({
-                    map: createProTexture(c.t),
-                    color: 0xff8800, transparent: true, blending: THREE.AdditiveBlending, side: THREE.DoubleSide
-                })
-            );
-            mesh.position.z = c.z;
-            shieldPivot.add(mesh);
-            layers.push({ m: mesh, sp: c.sp });
-        });
+    // Color pulse — shifts orange → white at high bloom
+    const intensity = Math.min(1, (bloom.strength - 2.5) / 6);
+    const col = new THREE.Color().setHSL(0.08 - intensity * 0.05, 1, 0.5 + intensity * 0.4);
+    layers.forEach(l => l.m.material.color.copy(col));
 
-        // --- 3. THE MAGIC PARTICLES (The Spark Effect) ---
-        const pCount = 800;
-        const pGeo = new THREE.BufferGeometry();
-        const pPos = new Float32Array(pCount * 3);
-        for(let i=0; i<pCount*3; i++) pPos[i] = (Math.random()-0.5) * 6;
-        pGeo.setAttribute('position', new THREE.BufferAttribute(pPos, 3));
-        const pMat = new THREE.PointsMaterial({
-            color: 0xffaa00, size: 0.05, blending: THREE.AdditiveBlending, transparent: true, opacity: 0.8
-        });
-        const sparks = new THREE.Points(pGeo, pMat);
-        shieldPivot.add(sparks);
+    // Rotate layers
+    layers.forEach((l, i) => {
+        l.m.rotation.z += l.sp * 0.012;
+        l.m.position.z = (i * 0.14) + Math.sin(t * 2.5 + i) * 0.07;
+    });
 
-        // --- 4. POST PROCESSING ---
-        const composer = new EffectComposer(renderer);
-        composer.addPass(new RenderPass(scene, camera));
-        const bloom = new UnrealBloomPass(new THREE.Vector2(window.innerWidth, window.innerHeight), 2.8, 0.4, 0.1);
-        composer.addPass(bloom);
+    // Orbital sparks
+    sparks.rotation.z += 0.04;
+    sparks.scale.setScalar(1 + Math.sin(t * 4) * 0.04);
 
-        // --- 5. DUAL-HAND LOGIC ---
-        let currentScale = 1.0;
-        let baseBloom = 2.8;
+    // Burst effect on pinch
+    if (burstTimer > 0) {
+        burstMat.opacity = burstTimer / 8;
+        burst.scale.setScalar(1 + (8 - burstTimer) * 0.4);
+        burstTimer--;
+    } else {
+        burstMat.opacity = 0;
+    }
 
-        function onResults(results) {
-            if (results.multiHandLandmarks && results.multiHandedness) {
-                results.multiHandLandmarks.forEach((hand, idx) => {
-                    const label = results.multiHandedness[idx].label;
+    // Fade shield if no hands detected for 2s
+    const timeSinceHand = performance.now() - lastHandTime;
+    const fadeAlpha = timeSinceHand > 2000
+        ? Math.max(0, 1 - (timeSinceHand - 2000) / 1000)
+        : 1;
+    shieldPivot.children.forEach(c => {
+        if (c.material) c.material.opacity = Math.min(0.9, fadeAlpha);
+    });
 
-                    // LEFT HAND (Anchor)
-                    if (label === 'Left') {
-                        const palm = hand[9];
-                        const tx = (0.5 - palm.x) * 16;
-                        const ty = (0.5 - palm.y) * 10;
-                        shieldPivot.position.lerp(new THREE.Vector3(tx, ty, 0), 0.2);
-                        
-                        // Rotational Tilt
-                        shieldPivot.rotation.y = THREE.MathUtils.lerp(shieldPivot.rotation.y, (0.5 - palm.x) * 3.5, 0.1);
-                        shieldPivot.rotation.x = THREE.MathUtils.lerp(shieldPivot.rotation.x, (palm.y - 0.5) * 3.5, 0.1);
-                    }
+    composer.render();
+}
+animate();
 
-                    // RIGHT HAND (The Forge)
-                    if (label === 'Right') {
-                        const thumb = hand[4], index = hand[8];
-                        const d = Math.hypot(thumb.x - index.x, thumb.y - index.y);
-                        
-                        currentScale = THREE.MathUtils.mapLinear(d, 0.05, 0.4, 0.4, 3.5);
-                        // Surge effect
-                        if (d < 0.08) baseBloom = 8.0; 
-                        else baseBloom = 2.8;
-                    }
-                });
-                shieldPivot.scale.setScalar(THREE.MathUtils.lerp(shieldPivot.scale.x, currentScale, 0.15));
-            }
-        }
-
-        // --- 6. SETUP & LOOP ---
-        const hands = new Hands({locateFile: (f) => `https://cdn.jsdelivr.net/npm/@mediapipe/hands/${f}`});
-        hands.setOptions({ maxNumHands: 2, modelComplexity: 0, minDetectionConfidence: 0.6 });
-        hands.onResults(onResults);
-
-        const cam = new Camera(document.getElementById('input_video'), {
-            onFrame: async () => await hands.send({image: document.getElementById('input_video')}),
-            width: 640, height: 480
-        });
-        cam.start();
-
-        function animate() {
-            requestAnimationFrame(animate);
-            const t = performance.now() * 0.001;
-            
-            // Flicker effect
-            bloom.strength = baseBloom + Math.sin(t * 20) * 0.5;
-
-            layers.forEach((l, i) => {
-                l.m.rotation.z += l.sp * 0.02;
-                // Complex organic wobble
-                l.m.position.z = (i * 0.15) + Math.sin(t * 3 + i) * 0.08;
-            });
-
-            // Vortex particles
-            sparks.rotation.z += 0.05;
-            sparks.scale.setScalar(1 + Math.sin(t * 5) * 0.05);
-
-            composer.render();
-        }
-        animate();
-
-        window.addEventListener('resize', () => {
-            camera.aspect = window.innerWidth / window.innerHeight;
-            camera.updateProjectionMatrix();
-            renderer.setSize(window.innerWidth, window.innerHeight);
-            composer.setSize(window.innerWidth, window.innerHeight);
-        });
-    </script>
+// ── RESIZE ────────────────────────────────────────────────────
+window.addEventListener('resize', () => {
+    camera.aspect = window.innerWidth / window.innerHeight;
+    camera.updateProjectionMatrix();
+    renderer.setSize(window.innerWidth, window.innerHeight);
+    composer.setSize(window.innerWidth, window.innerHeight);
+});
+</script>
 </body>
 </html>
