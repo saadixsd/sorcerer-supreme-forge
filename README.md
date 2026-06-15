@@ -1,8 +1,8 @@
-# Sorcerer Supreme: 2-Hand Forge
+# Vison Portal
 
-Hand-tracking 3D forge (Dr. Strange style) – Three.js + MediaPipe
+Hand-tracking 3D mystical portal — Three.js + MediaPipe
 
-A browser-based hand-tracking experience inspired by Doctor Strange. Control a glowing, multi-layer mystical forge with your hands using your webcam—no installation required.
+A browser-based experience inspired by Doctor Strange. Control a glowing, multi-layer rune forge with your hands using your laptop webcam. No install, no backend — just open a browser and allow camera access.
 
 ![HTML](https://img.shields.io/badge/HTML5-E34F26?style=flat&logo=html5&logoColor=white)
 ![Three.js](https://img.shields.io/badge/Three.js-000000?style=flat&logo=threedotjs&logoColor=white)
@@ -10,91 +10,136 @@ A browser-based hand-tracking experience inspired by Doctor Strange. Control a g
 
 ---
 
-## Summary
+## What it does
 
-- **What it is:** A single-page web app that uses your laptop’s camera and [MediaPipe Hands](https://developers.google.com/mediapipe/solutions/vision/hand_landmarker) to track both hands in real time.
-- **What you see:** A 3D “forge” made of rotating rune circles and geometric layers (built with [Three.js](https://threejs.org/)), with bloom and particle effects.
-- **How you control it:**
-  - **Left hand:** Moves and tilts the forge (position and 3D rotation follow your palm).
-  - **Right hand:** Pinch thumb and index finger together to compress energy (scale and glow intensity increase).
+- Uses your **webcam** and [MediaPipe Hands](https://developers.google.com/mediapipe/solutions/vision/hand_landmarker) to track both hands in real time.
+- Renders a **3D portal / forge** with rotating rune circles, geometric layers, bloom glow, and particle effects ([Three.js](https://threejs.org/)).
+- **Left hand** — move and tilt your palm to position and rotate the portal.
+- **Right hand** — pinch thumb and index finger to compress energy (portal scales up and glow intensifies).
 
-Everything runs in the browser; no backend or extra software needed.
+All processing happens locally in your browser. The camera feed is used only for hand tracking — nothing is recorded or sent to a server.
 
 ---
 
-## How to Use on Your Laptop
+## Run it on your laptop
 
-### 1. Get the files
+You need a **local web server**. Opening the HTML file directly (`file://`) will not work — the browser blocks the camera and external scripts in that mode.
 
-Clone the repo (or download the project folder):
+### Step 1 — Get the project
+
+**Option A: Clone with Git**
 
 ```bash
-git clone https://github.com/saadixsd/sorcerer-supreme-forge.git
-cd sorcerer-supreme-forge
+git clone https://github.com/saadixsd/vison-portal.git
+cd vison-portal
 ```
 
-### 2. Run a local server (recommended)
+**Option B: Download as ZIP**
 
-The app needs to run over **HTTP** (not `file://`) so the camera and scripts load correctly.
+1. Go to [https://github.com/saadixsd/vison-portal](https://github.com/saadixsd/vison-portal)
+2. Click **Code → Download ZIP**
+3. Unzip the folder and open a terminal inside it
 
-**Option A – Python 3**
+### Step 2 — Start a local server
+
+Pick **one** of these from inside the project folder:
+
+**Python 3** (pre-installed on most Mac/Linux laptops)
 
 ```bash
-# From the project folder
 python3 -m http.server 8000
 ```
 
-**Option B – Node.js (npx)**
+**Node.js** (if you have Node installed)
 
 ```bash
 npx serve .
 ```
 
-**Option C – VS Code**
+**VS Code**
 
-Install the “Live Server” extension, right‑click `dr_strange.html`, and choose “Open with Live Server”.
+1. Install the [Live Server](https://marketplace.visualstudio.com/items?itemName=ritwickdey.LiveServer) extension
+2. Right-click `dr_strange.html` → **Open with Live Server**
 
-### 3. Open in the browser
+### Step 3 — Open in your browser
 
-- If you used Python: open **http://localhost:8000/dr_strange.html**
-- If you used `npx serve`: open the URL it prints (e.g. **http://localhost:3000/dr_strange.html**)
-- With Live Server, it will open automatically.
+| How you started it | URL to open |
+|--------------------|-------------|
+| Python | [http://localhost:8000/dr_strange.html](http://localhost:8000/dr_strange.html) |
+| `npx serve` | Use the URL it prints (e.g. `http://localhost:3000/dr_strange.html`) |
+| Live Server | Opens automatically |
 
-### 4. Allow camera access
+**Recommended browsers:** Chrome, Edge, or Firefox.
 
-When the page asks for camera permission, click **Allow**. The camera feed is used only for hand tracking and is not recorded or sent anywhere.
+### Step 4 — Allow camera access
 
-### 5. Use your hands
+When prompted, click **Allow** so the app can use your webcam for hand tracking.
 
-- **Left hand:** Move and rotate your palm to move and tilt the forge.
-- **Right hand:** Pinch thumb and index to “compress” the energy (scale up and boost glow).
+### Step 5 — Use your hands
 
-Works best in good lighting with both hands visible in frame.
+| Hand | Action |
+|------|--------|
+| **Left** | Move and rotate your palm — the portal follows |
+| **Right** | Pinch thumb + index finger — portal grows and glows brighter |
+
+**Tips for best results**
+
+- Use good lighting and keep both hands in frame
+- Sit about an arm's length from the camera
+- Use `localhost` on your laptop for reliable camera access
 
 ---
 
 ## Requirements
 
-- A modern browser (Chrome, Edge, or Firefox recommended).
-- A webcam.
-- Camera permission granted for the page.
-- The page must be served over HTTP/HTTPS (see “Run a local server” above).
+| Requirement | Details |
+|-------------|---------|
+| Browser | Chrome, Edge, or Firefox (latest) |
+| Webcam | Built-in or external |
+| Camera permission | Must be granted for the page |
+| Server | Page must be served over `http://localhost` or HTTPS — not `file://` |
+| Internet | Needed on first load to fetch Three.js and MediaPipe from CDN |
 
 ---
 
-## Tech Stack
+## Project structure
 
-| Layer        | Technology |
-|-------------|------------|
-| 3D & effects | Three.js, UnrealBloomPass |
+```
+vison-portal/
+├── dr_strange.html   # The entire app (HTML + CSS + JS)
+├── README.md         # This file
+└── .gitignore
+```
+
+Everything lives in a single HTML file — no build step, no dependencies to install.
+
+---
+
+## Tech stack
+
+| Layer | Technology |
+|-------|------------|
+| 3D & effects | Three.js, EffectComposer, UnrealBloomPass |
 | Hand tracking | MediaPipe Hands |
-| Camera       | `getUserMedia` (browser) |
+| Camera | Browser `getUserMedia` API |
+
+---
+
+## Troubleshooting
+
+| Problem | Fix |
+|---------|-----|
+| Camera not working | Make sure you're on `http://localhost:...`, not opening the file directly |
+| "Camera access denied" | Check browser site permissions and allow camera for localhost |
+| Hands not detected | Improve lighting; show both hands clearly to the camera |
+| Blank screen | Check internet connection (CDN scripts need to load) |
+| Portal not moving | Left hand must be visible; watch the **Left** indicator dot at the top |
 
 ---
 
 ## License
 
-MIT. Use and modify as you like.
+MIT — use and modify freely.
 
 ---
 
