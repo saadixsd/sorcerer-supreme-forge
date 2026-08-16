@@ -3,25 +3,22 @@
 <head>
     <meta charset="UTF-8">
     <meta name="viewport" content="width=device-width, initial-scale=1.0">
-    <title>Sorcerer Supreme: 2-Hand Forge</title>
+    <title>Vison Portal</title>
     <style>
         * { margin: 0; padding: 0; box-sizing: border-box; }
         body { overflow: hidden; background: #000; font-family: 'Georgia', serif; }
 
-        /* Mirror the webcam so it feels natural */
         #input_video {
             position: absolute;
             visibility: hidden;
             width: 1px; height: 1px;
         }
 
-        /* Live mirrored camera feed as background */
         #camera_canvas {
             position: absolute;
             top: 0; left: 0;
             width: 100%; height: 100%;
-            transform: scaleX(-1); /* Mirror so hands feel natural */
-            opacity: 0.35;
+            opacity: 0.32;
             object-fit: cover;
         }
 
@@ -67,13 +64,12 @@
             text-shadow: 0 0 10px #ff4400;
         }
 
-        /* Hand detected indicator dots */
         #hand_indicators {
             position: absolute;
             top: 80px; left: 0; right: 0;
             display: flex;
             justify-content: center;
-            gap: 20px;
+            gap: 28px;
             z-index: 10;
             pointer-events: none;
         }
@@ -83,6 +79,7 @@
             background: #333;
             border: 1px solid #666;
             transition: background 0.2s, box-shadow 0.2s;
+            margin: 0 auto;
         }
         .hand_dot.active {
             background: #ffaa00;
@@ -96,14 +93,14 @@
             margin-top: 4px;
             text-transform: uppercase;
         }
-        .hand_dot_wrap { text-align: center; }
+        .hand_dot_wrap { text-align: center; min-width: 64px; }
     </style>
 </head>
 <body>
 
 <div id="hud">
-    Sorcerer Supreme
-    <div class="sub">Left hand: move &amp; tilt · Right hand: pinch to forge</div>
+    Vison Portal
+    <div class="sub" id="hud_sub">Show both hands, then draw a circle with your right finger</div>
 </div>
 
 <div id="hand_indicators">
@@ -142,15 +139,265 @@ import { RenderPass } from 'three/addons/postprocessing/RenderPass.js';
 import { UnrealBloomPass } from 'three/addons/postprocessing/UnrealBloomPass.js';
 
 const statusEl = document.getElementById('status');
+const hudSub = document.getElementById('hud_sub');
 const dotLeft = document.getElementById('dot_left');
 const dotRight = document.getElementById('dot_right');
 const camCanvas = document.getElementById('camera_canvas');
 const camCtx = camCanvas.getContext('2d');
 
-// ── SCENE SETUP ──────────────────────────────────────────────
+const GOLD = 0xffb040;
+const RUNES = 'ᚠᚢᚦᚨᚱᚲᚷᚹᚺᚾᛁᛃᛇᛈᛉᛊᛏᛒᛖᛗᛚᛜᛞᛟ';
+
+// ── One Euro filter: smooth jitter without feeling laggy ─────
+class OneEuro {
+    constructor(minCutoff = 1.0, beta = 0.007, dCutoff = 1.0) {
+        this.minCutoff = minCutoff;
+        this.beta = beta;
+        this.dCutoff = dCutoff;
+        this.xPrev = null;
+        this.dxPrev = 0;
+        this.tPrev = null;
+    }
+    filter(x, t) {
+        if (this.xPrev === null) {
+            this.tPrev = t;
+            this.xPrev = x;
+            return x;
+        }
+        const dt = Math.max(0.001, t - this.tPrev);
+        const dx = (x - this.xPrev) / dt;
+        const edx = this.smooth(dx, this.dxPrev, this.alpha(dt, this.dCutoff));
+        const cutoff = this.minCutoff + this.beta * Math.abs(edx);
+        const out = this.smooth(x, this.xPrev, this.alpha(dt, cutoff));
+        this.tPrev = t;
+        this.xPrev = out;
+        this.dxPrev = edx;
+        return out;
+    }
+    alpha(dt, cutoff) {
+        const tau = 1 / (2 * Math.PI * cutoff);
+        return 1 / (1 + tau / dt);
+    }
+    smooth(x, prev, a) {
+        return a * x + (1 - a) * prev;
+    }
+    reset() {
+        this.xPrev = null;
+        this.dxPrev = 0;
+        this.tPrev = null;
+    }
+}
+
+function goldStroke(ctx, width, blur = 18) {
+    ctx.strokeStyle = '#ffffff';
+    ctx.fillStyle = '#ffffff';
+    ctx.shadowBlur = blur;
+    ctx.shadowColor = '#ff6a00';
+    ctx.lineWidth = width;
+    ctx.lineCap = 'round';
+    ctx.lineJoin = 'round';
+}
+
+function clipCircle(ctx, cx, cy, r) {
+    ctx.beginPath();
+    ctx.arc(cx, cy, r, 0, Math.PI * 2);
+    ctx.clip();
+}
+
+function drawRing(ctx, cx, cy, r, width, blur) {
+    goldStroke(ctx, width, blur);
+    ctx.beginPath();
+    ctx.arc(cx, cy, r, 0, Math.PI * 2);
+    ctx.stroke();
+}
+
+function drawTicks(ctx, cx, cy, inner, outer, count, width) {
+    goldStroke(ctx, width, 10);
+    for (let i = 0; i < count; i++) {
+        const a = (i / count) * Math.PI * 2;
+        const long = i % 6 === 0;
+        const r0 = long ? inner - 8 : inner;
+        const r1 = long ? outer + 8 : outer;
+        ctx.lineWidth = long ? width * 1.6 : width;
+        ctx.beginPath();
+        ctx.moveTo(cx + Math.cos(a) * r0, cy + Math.sin(a) * r0);
+        ctx.lineTo(cx + Math.cos(a) * r1, cy + Math.sin(a) * r1);
+        ctx.stroke();
+    }
+}
+
+function drawRunes(ctx, cx, cy, radius, size) {
+    goldStroke(ctx, 1.5, 12);
+    ctx.font = `bold ${size}px serif`;
+    ctx.textAlign = 'center';
+    ctx.textBaseline = 'middle';
+    const n = RUNES.length;
+    for (let i = 0; i < n; i++) {
+        const a = (i / n) * Math.PI * 2;
+        ctx.save();
+        ctx.translate(cx + Math.cos(a) * radius, cy + Math.sin(a) * radius);
+        ctx.rotate(a + Math.PI / 2);
+        ctx.strokeText(RUNES[i], 0, 0);
+        ctx.restore();
+    }
+}
+
+function createPortalTexture(type) {
+    const size = 1024;
+    const canvas = document.createElement('canvas');
+    canvas.width = size;
+    canvas.height = size;
+    const ctx = canvas.getContext('2d');
+    const cx = 512, cy = 512;
+    ctx.clearRect(0, 0, size, size);
+
+    if (type === 'outer') {
+        ctx.save();
+        clipCircle(ctx, cx, cy, 500);
+        drawRing(ctx, cx, cy, 478, 7, 28);
+        drawRing(ctx, cx, cy, 448, 2.2, 14);
+        drawTicks(ctx, cx, cy, 412, 444, 72, 1.4);
+        drawRunes(ctx, cx, cy, 390, 34);
+        drawRing(ctx, cx, cy, 352, 3.5, 16);
+        drawRing(ctx, cx, cy, 332, 1.2, 8);
+        ctx.restore();
+    } else if (type === 'compass') {
+        ctx.save();
+        clipCircle(ctx, cx, cy, 500);
+        drawRing(ctx, cx, cy, 470, 2, 12);
+        drawTicks(ctx, cx, cy, 390, 468, 48, 1.6);
+        goldStroke(ctx, 2.2, 14);
+        for (let i = 0; i < 8; i++) {
+            const a = i * Math.PI / 4;
+            ctx.beginPath();
+            ctx.moveTo(cx + Math.cos(a) * 180, cy + Math.sin(a) * 180);
+            ctx.lineTo(cx + Math.cos(a) * 380, cy + Math.sin(a) * 380);
+            ctx.stroke();
+        }
+        drawRing(ctx, cx, cy, 200, 2.5, 12);
+        ctx.restore();
+    } else if (type === 'geo') {
+        ctx.save();
+        clipCircle(ctx, cx, cy, 490);
+        goldStroke(ctx, 3.2, 16);
+        for (let i = 0; i < 8; i++) {
+            ctx.save();
+            ctx.translate(cx, cy);
+            ctx.rotate(i * Math.PI / 8);
+            ctx.strokeRect(-310, -310, 620, 620);
+            ctx.restore();
+        }
+        goldStroke(ctx, 2, 12);
+        ctx.beginPath();
+        for (let i = 0; i < 12; i++) {
+            const a = i * Math.PI / 6 - Math.PI / 2;
+            const r = i % 2 === 0 ? 240 : 110;
+            const x = cx + Math.cos(a) * r;
+            const y = cy + Math.sin(a) * r;
+            if (i === 0) ctx.moveTo(x, y);
+            else ctx.lineTo(x, y);
+        }
+        ctx.closePath();
+        ctx.stroke();
+        drawRing(ctx, cx, cy, 460, 2.5, 14);
+        ctx.restore();
+    } else if (type === 'mid') {
+        ctx.save();
+        clipCircle(ctx, cx, cy, 490);
+        drawRing(ctx, cx, cy, 455, 3.5, 16);
+        goldStroke(ctx, 2.1, 12);
+        for (let i = 0; i < 6; i++) {
+            ctx.save();
+            ctx.translate(cx, cy);
+            ctx.rotate(i * Math.PI / 3);
+            ctx.beginPath();
+            ctx.moveTo(0, -440);
+            ctx.lineTo(381, 220);
+            ctx.lineTo(-381, 220);
+            ctx.closePath();
+            ctx.stroke();
+            ctx.restore();
+        }
+        drawRing(ctx, cx, cy, 210, 2, 10);
+        ctx.restore();
+    } else if (type === 'inner') {
+        ctx.save();
+        clipCircle(ctx, cx, cy, 490);
+        drawRing(ctx, cx, cy, 460, 4, 18);
+        drawRunes(ctx, cx, cy, 400, 42);
+        drawRing(ctx, cx, cy, 340, 2, 12);
+        goldStroke(ctx, 2.4, 14);
+        for (let i = 0; i < 8; i++) {
+            ctx.save();
+            ctx.translate(cx, cy);
+            ctx.rotate(i * Math.PI / 4);
+            ctx.beginPath();
+            ctx.moveTo(0, -320);
+            ctx.lineTo(80, 0);
+            ctx.lineTo(0, 320);
+            ctx.lineTo(-80, 0);
+            ctx.closePath();
+            ctx.stroke();
+            ctx.restore();
+        }
+        ctx.restore();
+    } else if (type === 'swirl') {
+        ctx.save();
+        clipCircle(ctx, cx, cy, 420);
+        goldStroke(ctx, 2.4, 16);
+        for (let arm = 0; arm < 6; arm++) {
+            ctx.beginPath();
+            for (let i = 0; i <= 80; i++) {
+                const t = i / 80;
+                const a = arm * (Math.PI / 3) + t * Math.PI * 2.4;
+                const r = 40 + t * 360;
+                const x = cx + Math.cos(a) * r;
+                const y = cy + Math.sin(a) * r;
+                if (i === 0) ctx.moveTo(x, y);
+                else ctx.lineTo(x, y);
+            }
+            ctx.stroke();
+        }
+        drawRing(ctx, cx, cy, 70, 3, 20);
+        ctx.restore();
+    }
+
+    const tex = new THREE.CanvasTexture(canvas);
+    tex.anisotropy = 8;
+    tex.needsUpdate = true;
+    return tex;
+}
+
+function discMaterial(map, opacity = 0.95) {
+    const mat = new THREE.MeshBasicMaterial({
+        map,
+        color: GOLD,
+        transparent: true,
+        opacity,
+        blending: THREE.AdditiveBlending,
+        side: THREE.DoubleSide,
+        depthWrite: false
+    });
+    mat.userData.baseOpacity = opacity;
+    return mat;
+}
+
+function rimMaterial(opacity = 0.7) {
+    const mat = new THREE.MeshBasicMaterial({
+        color: GOLD,
+        transparent: true,
+        opacity,
+        blending: THREE.AdditiveBlending,
+        depthWrite: false
+    });
+    mat.userData.baseOpacity = opacity;
+    return mat;
+}
+
+// ── SCENE ────────────────────────────────────────────────────
 const scene = new THREE.Scene();
-const camera = new THREE.PerspectiveCamera(55, window.innerWidth / window.innerHeight, 0.1, 1000);
-camera.position.z = 8;
+const camera = new THREE.PerspectiveCamera(50, window.innerWidth / window.innerHeight, 0.1, 1000);
+camera.position.z = 9;
 
 const renderer = new THREE.WebGLRenderer({
     canvas: document.getElementById('three_canvas'),
@@ -160,265 +407,774 @@ const renderer = new THREE.WebGLRenderer({
 renderer.setSize(window.innerWidth, window.innerHeight);
 renderer.setPixelRatio(Math.min(window.devicePixelRatio, 2));
 
-// ── TEXTURE GENERATOR ────────────────────────────────────────
-function createProTexture(type) {
-    const size = 1024;
-    const canvas = document.createElement('canvas');
-    canvas.width = size; canvas.height = size;
-    const ctx = canvas.getContext('2d');
-    const cx = 512, cy = 512;
-
-    ctx.strokeStyle = '#ffffff';
-    ctx.shadowBlur = 30;
-    ctx.shadowColor = '#ff6600';
-    ctx.lineWidth = 6;
-
-    if (type === 'outer') {
-        // Outer ring
-        ctx.beginPath(); ctx.arc(cx, cy, 460, 0, Math.PI * 2); ctx.stroke();
-        ctx.lineWidth = 2;
-        ctx.beginPath(); ctx.arc(cx, cy, 440, 0, Math.PI * 2); ctx.stroke();
-
-        // Spoke lines for mandala feel
-        ctx.lineWidth = 1.5;
-        for (let i = 0; i < 24; i++) {
-            const a = i * (Math.PI * 2 / 24);
-            ctx.beginPath();
-            ctx.moveTo(cx + Math.cos(a) * 440, cy + Math.sin(a) * 440);
-            ctx.lineTo(cx + Math.cos(a) * 380, cy + Math.sin(a) * 380);
-            ctx.stroke();
-        }
-
-        // Rune characters around ring
-        ctx.font = 'bold 36px serif';
-        ctx.textAlign = 'center';
-        ctx.textBaseline = 'middle';
-        const runes = '᚛ᚐᚑᚒᚓᚔᚕᚖᚗᚘᚙᚚ᚛ᚐᚑᚒᚓᚔᚕᚖᚗᚘᚙᚚ';
-        for (let i = 0; i < runes.length; i++) {
-            const a = i * (Math.PI * 2 / runes.length);
-            ctx.save();
-            ctx.translate(cx + Math.cos(a) * 410, cy + Math.sin(a) * 410);
-            ctx.rotate(a + Math.PI / 2);
-            ctx.strokeText(runes[i], 0, 0);
-            ctx.restore();
-        }
-
-        // Inner decorative ring
-        ctx.lineWidth = 3;
-        ctx.beginPath(); ctx.arc(cx, cy, 320, 0, Math.PI * 2); ctx.stroke();
-        ctx.lineWidth = 1;
-        ctx.beginPath(); ctx.arc(cx, cy, 300, 0, Math.PI * 2); ctx.stroke();
-
-    } else if (type === 'geo') {
-        ctx.lineWidth = 4;
-        // Overlapping rotated squares
-        for (let i = 0; i < 12; i++) {
-            ctx.save();
-            ctx.translate(cx, cy);
-            ctx.rotate(i * Math.PI / 6);
-            ctx.strokeRect(-330, -330, 660, 660);
-            ctx.restore();
-        }
-        // Star polygon in center
-        ctx.lineWidth = 2;
-        ctx.beginPath();
-        for (let i = 0; i < 8; i++) {
-            const a = i * Math.PI / 4;
-            const r = i % 2 === 0 ? 200 : 100;
-            if (i === 0) ctx.moveTo(cx + Math.cos(a) * r, cy + Math.sin(a) * r);
-            else ctx.lineTo(cx + Math.cos(a) * r, cy + Math.sin(a) * r);
-        }
-        ctx.closePath();
-        ctx.stroke();
-
-    } else if (type === 'mid') {
-        // Middle ring — triangle geometry
-        ctx.lineWidth = 3;
-        ctx.beginPath(); ctx.arc(cx, cy, 380, 0, Math.PI * 2); ctx.stroke();
-        for (let i = 0; i < 6; i++) {
-            ctx.save();
-            ctx.translate(cx, cy);
-            ctx.rotate(i * Math.PI / 3);
-            ctx.lineWidth = 2;
-            ctx.beginPath();
-            ctx.moveTo(0, -380);
-            ctx.lineTo(330, 190);
-            ctx.lineTo(-330, 190);
-            ctx.closePath();
-            ctx.stroke();
-            ctx.restore();
-        }
-    }
-
-    return new THREE.CanvasTexture(canvas);
-}
-
-// ── SHIELD LAYERS ─────────────────────────────────────────────
 const shieldPivot = new THREE.Group();
 scene.add(shieldPivot);
 
 const layers = [];
-const config = [
-    { t: 'outer', s: 6.5, z: 0,    sp: 0.08 },
-    { t: 'geo',   s: 5.2, z: 0.15, sp: -0.18 },
-    { t: 'mid',   s: 4.0, z: 0.28, sp: 0.28 },
-    { t: 'outer', s: 3.2, z: 0.42, sp: -0.42 },
-    { t: 'geo',   s: 1.8, z: 0.55, sp: 0.55 },
-];
 
-config.forEach(c => {
+function addDisc(type, size, z, spinRadPerSec) {
     const mesh = new THREE.Mesh(
-        new THREE.PlaneGeometry(c.s, c.s),
-        new THREE.MeshBasicMaterial({
-            map: createProTexture(c.t),
-            color: 0xff8800,
-            transparent: true,
-            blending: THREE.AdditiveBlending,
-            side: THREE.DoubleSide,
-            depthWrite: false
-        })
+        new THREE.PlaneGeometry(size, size),
+        discMaterial(createPortalTexture(type))
     );
-    mesh.position.z = c.z;
+    mesh.position.z = z;
     shieldPivot.add(mesh);
-    layers.push({ m: mesh, sp: c.sp });
+    layers.push({ mesh, spin: spinRadPerSec, z, wobble: 0.035 + Math.random() * 0.02 });
+}
+
+// Nested wheels — slow opposite spins, like a mandala mechanism
+addDisc('outer',   6.6, 0.00,  0.10);
+addDisc('compass', 5.9, 0.08, -0.07);
+addDisc('geo',     5.0, 0.16,  0.13);
+addDisc('mid',     4.1, 0.24, -0.11);
+addDisc('inner',   3.05, 0.32, 0.08);
+addDisc('swirl',   2.15, 0.40, -0.16);
+
+const rims = [
+    { r: 3.28, tube: 0.028, z: 0.02, spin: 0.09 },
+    { r: 2.52, tube: 0.022, z: 0.14, spin: -0.08 },
+    { r: 1.72, tube: 0.018, z: 0.28, spin: 0.12 },
+    { r: 0.92, tube: 0.016, z: 0.40, spin: -0.10 }
+];
+rims.forEach(cfg => {
+    const mesh = new THREE.Mesh(
+        new THREE.TorusGeometry(cfg.r, cfg.tube, 12, 96),
+        rimMaterial(0.85)
+    );
+    mesh.position.z = cfg.z;
+    shieldPivot.add(mesh);
+    layers.push({ mesh, spin: cfg.spin, z: cfg.z, wobble: 0.02 });
 });
 
-// ── SPARK PARTICLES ───────────────────────────────────────────
-const pCount = 1200;
-const pGeo = new THREE.BufferGeometry();
-const pPos = new Float32Array(pCount * 3);
-const pVel = new Float32Array(pCount * 3);
-for (let i = 0; i < pCount; i++) {
-    const theta = Math.random() * Math.PI * 2;
-    const r = 2.5 + Math.random() * 1.5;
-    pPos[i * 3]     = Math.cos(theta) * r;
-    pPos[i * 3 + 1] = Math.sin(theta) * r;
-    pPos[i * 3 + 2] = (Math.random() - 0.5) * 0.5;
-    pVel[i * 3]     = (Math.random() - 0.5) * 0.01;
-    pVel[i * 3 + 1] = (Math.random() - 0.5) * 0.01;
+const coreMat = new THREE.MeshBasicMaterial({
+    color: 0xffcc66,
+    transparent: true,
+    opacity: 0.35,
+    blending: THREE.AdditiveBlending,
+    depthWrite: false
+});
+coreMat.userData.baseOpacity = 0.35;
+const core = new THREE.Mesh(new THREE.CircleGeometry(0.55, 48), coreMat);
+core.position.z = 0.46;
+shieldPivot.add(core);
+
+const voidMat = new THREE.MeshBasicMaterial({
+    color: 0x040200,
+    transparent: true,
+    opacity: 0.45,
+    depthWrite: false
+});
+voidMat.userData.baseOpacity = 0.45;
+const portalVoid = new THREE.Mesh(new THREE.CircleGeometry(0.42, 48), voidMat);
+portalVoid.position.z = 0.44;
+shieldPivot.add(portalVoid);
+
+// ── Orbiting embers (circular paths, not random scatter) ─────
+const emberCount = 280;
+const emberGeo = new THREE.BufferGeometry();
+const emberPos = new Float32Array(emberCount * 3);
+const emberAngle = new Float32Array(emberCount);
+const emberRadius = new Float32Array(emberCount);
+const emberSpeed = new Float32Array(emberCount);
+const emberZ = new Float32Array(emberCount);
+for (let i = 0; i < emberCount; i++) {
+    const ring = i % 4;
+    const baseR = [3.28, 2.52, 1.72, 0.95][ring];
+    emberAngle[i] = Math.random() * Math.PI * 2;
+    emberRadius[i] = baseR + (Math.random() - 0.5) * 0.12;
+    emberSpeed[i] = (ring % 2 === 0 ? 1 : -1) * (0.12 + Math.random() * 0.08);
+    emberZ[i] = ring * 0.1 + (Math.random() - 0.5) * 0.08;
+    emberPos[i * 3] = Math.cos(emberAngle[i]) * emberRadius[i];
+    emberPos[i * 3 + 1] = Math.sin(emberAngle[i]) * emberRadius[i];
+    emberPos[i * 3 + 2] = emberZ[i];
 }
-pGeo.setAttribute('position', new THREE.BufferAttribute(pPos, 3));
-const pMat = new THREE.PointsMaterial({
-    color: 0xffaa00,
-    size: 0.04,
+emberGeo.setAttribute('position', new THREE.BufferAttribute(emberPos, 3));
+const emberMat = new THREE.PointsMaterial({
+    color: 0xffc060,
+    size: 0.045,
     blending: THREE.AdditiveBlending,
     transparent: true,
-    opacity: 0.9
+    opacity: 0.85,
+    depthWrite: false
 });
-const sparks = new THREE.Points(pGeo, pMat);
-shieldPivot.add(sparks);
+emberMat.userData.baseOpacity = 0.85;
+const embers = new THREE.Points(emberGeo, emberMat);
+shieldPivot.add(embers);
 
-// Burst particles (for pinch surge)
+const burstCount = 160;
 const burstGeo = new THREE.BufferGeometry();
-const burstPos = new Float32Array(300 * 3);
-for (let i = 0; i < 300; i++) {
-    burstPos[i * 3]     = (Math.random() - 0.5) * 0.2;
-    burstPos[i * 3 + 1] = (Math.random() - 0.5) * 0.2;
-    burstPos[i * 3 + 2] = (Math.random() - 0.5) * 0.2;
+const burstPos = new Float32Array(burstCount * 3);
+const burstDir = [];
+for (let i = 0; i < burstCount; i++) {
+    const a = Math.random() * Math.PI * 2;
+    burstDir.push(new THREE.Vector3(Math.cos(a), Math.sin(a), (Math.random() - 0.5) * 0.25));
+    burstPos[i * 3] = 0;
+    burstPos[i * 3 + 1] = 0;
+    burstPos[i * 3 + 2] = 0.4;
 }
 burstGeo.setAttribute('position', new THREE.BufferAttribute(burstPos, 3));
 const burstMat = new THREE.PointsMaterial({
-    color: 0xffffff, size: 0.08,
+    color: 0xffe8b0,
+    size: 0.07,
     blending: THREE.AdditiveBlending,
-    transparent: true, opacity: 0
+    transparent: true,
+    opacity: 0,
+    depthWrite: false
 });
 const burst = new THREE.Points(burstGeo, burstMat);
 shieldPivot.add(burst);
 
-// ── POST PROCESSING ───────────────────────────────────────────
+// ── Drawing-fire: soft additive spark sprite ─────────────────
+function createSparkTexture() {
+    const c = document.createElement('canvas');
+    c.width = 64;
+    c.height = 64;
+    const ctx = c.getContext('2d');
+    const g = ctx.createRadialGradient(32, 32, 0, 32, 32, 32);
+    g.addColorStop(0, 'rgba(255,255,230,1)');
+    g.addColorStop(0.18, 'rgba(255,210,90,0.95)');
+    g.addColorStop(0.42, 'rgba(255,110,20,0.55)');
+    g.addColorStop(1, 'rgba(40,0,0,0)');
+    ctx.fillStyle = g;
+    ctx.fillRect(0, 0, 64, 64);
+    const tex = new THREE.CanvasTexture(c);
+    tex.needsUpdate = true;
+    return tex;
+}
+const sparkTex = createSparkTexture();
+
+// World-space sparks that trail the right index fingertip
+const SPARK_MAX = 520;
+const sparkPos = new Float32Array(SPARK_MAX * 3);
+const sparkCol = new Float32Array(SPARK_MAX * 3);
+const sparkVel = new Float32Array(SPARK_MAX * 3);
+const sparkLife = new Float32Array(SPARK_MAX);
+const sparkMaxLife = new Float32Array(SPARK_MAX);
+let sparkHead = 0;
+const sparkGeo = new THREE.BufferGeometry();
+sparkGeo.setAttribute('position', new THREE.BufferAttribute(sparkPos, 3));
+sparkGeo.setAttribute('color', new THREE.BufferAttribute(sparkCol, 3));
+const sparkMat = new THREE.PointsMaterial({
+    map: sparkTex,
+    vertexColors: true,
+    size: 0.22,
+    blending: THREE.AdditiveBlending,
+    transparent: true,
+    opacity: 0.95,
+    depthWrite: false,
+    sizeAttenuation: true
+});
+const sparkPoints = new THREE.Points(sparkGeo, sparkMat);
+sparkPoints.frustumCulled = false;
+scene.add(sparkPoints);
+
+// Glowing polyline along the drawn path
+const TRAIL_MAX = 160;
+const trailPos = new Float32Array(TRAIL_MAX * 3);
+const trailGeo = new THREE.BufferGeometry();
+trailGeo.setAttribute('position', new THREE.BufferAttribute(trailPos, 3));
+trailGeo.setDrawRange(0, 0);
+const trailMat = new THREE.LineBasicMaterial({
+    color: 0xffc060,
+    transparent: true,
+    opacity: 0,
+    blending: THREE.AdditiveBlending,
+    depthWrite: false
+});
+const trailLine = new THREE.Line(trailGeo, trailMat);
+trailLine.frustumCulled = false;
+scene.add(trailLine);
+
+// Faint estimated circle that fills in as the gesture completes
+const ghostRing = new THREE.Mesh(
+    new THREE.TorusGeometry(1, 0.018, 8, 72),
+    new THREE.MeshBasicMaterial({
+        color: 0xffaa40,
+        transparent: true,
+        opacity: 0,
+        blending: THREE.AdditiveBlending,
+        depthWrite: false
+    })
+);
+ghostRing.visible = false;
+ghostRing.frustumCulled = false;
+scene.add(ghostRing);
+shieldPivot.visible = false;
+
 const composer = new EffectComposer(renderer);
 composer.addPass(new RenderPass(scene, camera));
 const bloom = new UnrealBloomPass(
     new THREE.Vector2(window.innerWidth, window.innerHeight),
-    2.8, 0.4, 0.05
+    1.55, 0.55, 0.18
 );
 composer.addPass(bloom);
 
-// ── HAND STATE ────────────────────────────────────────────────
-let targetScale   = 1.0;
-let currentScale  = 1.0;
-let baseBloom     = 2.8;
-let targetBloom   = 2.8;
-let burstTimer    = 0;
-let leftDetected  = false;
-let rightDetected = false;
-let lastHandTime  = 0;
+const BASE_BLOOM = 1.55;
+const BASE_SCALE = 1.0;
 
-// Smoothed position targets
-let targetX = 0, targetY = 0;
-let targetRotY = 0, targetRotX = 0;
-
-function onResults(results) {
-    lastHandTime = performance.now();
-    leftDetected = false;
-    rightDetected = false;
-
-    // Draw camera feed to canvas (for background)
-    if (results.image) {
-        camCanvas.width  = results.image.width  || window.innerWidth;
-        camCanvas.height = results.image.height || window.innerHeight;
-        camCtx.drawImage(results.image, 0, 0, camCanvas.width, camCanvas.height);
-    }
-
-    if (!results.multiHandLandmarks || results.multiHandLandmarks.length === 0) {
-        statusEl.textContent = 'Show your hands to the camera';
-        return;
-    }
-
-    statusEl.textContent = '';
-
-    results.multiHandLandmarks.forEach((hand, idx) => {
-        // NOTE: MediaPipe flips handedness when camera is mirrored
-        // "Left" from MediaPipe = right hand visually (because camera is mirrored)
-        // We flip here to match what the user sees
-        const rawLabel = results.multiHandedness[idx].label;
-        const label = rawLabel === 'Left' ? 'Right' : 'Left'; // flip for mirror
-
-        if (label === 'Left') {
-            leftDetected = true;
-            const palm = hand[9];
-            // palm.x: 0 = right edge, 1 = left edge (mirrored camera)
-            // so (palm.x - 0.5) moves correctly: hand goes right → positive X
-            targetX    = (palm.x - 0.5) * 14;
-            targetY    = (0.5 - palm.y) * 9;
-            targetRotY = (palm.x - 0.5) * 3.0;
-            targetRotX = (palm.y - 0.5) * 3.0;
-        }
-
-        if (label === 'Right') {
-            rightDetected = true;
-            const thumb = hand[4];
-            const index = hand[8];
-            // Distance between thumb and index finger
-            const d = Math.hypot(thumb.x - index.x, thumb.y - index.y);
-
-            // Map pinch distance to scale
-            targetScale = THREE.MathUtils.mapLinear(d, 0.03, 0.35, 0.3, 3.8);
-            targetScale = Math.max(0.3, Math.min(3.8, targetScale));
-
-            // Surge bloom on tight pinch
-            if (d < 0.07) {
-                targetBloom = 9.0;
-                burstTimer  = 8; // frames of burst
-            } else {
-                targetBloom = 2.8;
-            }
-        }
-    });
-
-    dotLeft.classList.toggle('active', leftDetected);
-    dotRight.classList.toggle('active', rightDetected);
+// Same mapping used for right-palm portal position and the drawing-fire path
+function nxToWorld(nx, ny, z = 0.2) {
+    return {
+        x: (nx - 0.5) * 8.5,
+        y: (0.5 - ny) * 5.2,
+        z
+    };
 }
 
-// ── MEDIAPIPE SETUP ───────────────────────────────────────────
+// ── Portal interaction states ────────────────────────────────
+const STATE_IDLE = 'idle';
+const STATE_DRAWING = 'drawing';
+const STATE_FORMING = 'forming';
+const STATE_OPEN = 'open';
+let portalState = STATE_IDLE;
+
+const FORMING_DURATION = 0.85;
+const HANDS_LOST_CLOSE_MS = 3000;
+const PATH_WINDOW_MS = 1800;
+const PATH_HARD_MS = 2400;
+const STALL_MS = 700;
+const MIN_SAMPLE_DIST = 0.004;
+const MIN_CIRCLE_R = 0.068;
+const MAX_CIRCLE_R = 0.38;
+
+let formingT = 0;
+let trailFade = 0;
+let portalVis = 0;
+let targetPortalVis = 0;
+let ignitionBoost = 0;
+let formedScale = BASE_SCALE;
+let lastIgniteAt = 0;
+let bothLostSince = 0;
+let lastMovingAt = 0;
+let drawHint = { cx: 0.5, cy: 0.5, r: 0.12, completeness: 0 };
+let tipWorld = null;
+let drawingActive = false;
+let burstDuration = 0.55;
+
+// ── Hand tracking state ──────────────────────────────────────
+const filterX = new OneEuro(1.15, 0.012, 1.0);
+const filterY = new OneEuro(1.15, 0.012, 1.0);
+const filterRx = new OneEuro(0.9, 0.008, 1.0);
+const filterRy = new OneEuro(0.9, 0.008, 1.0);
+const filterPinch = new OneEuro(1.4, 0.02, 1.0);
+const filterTipX = new OneEuro(1.35, 0.018, 1.0);
+const filterTipY = new OneEuro(1.35, 0.018, 1.0);
+
+let targetX = 0, targetY = 0;
+let targetRotX = 0, targetRotY = 0;
+let targetScale = BASE_SCALE;
+let currentScale = BASE_SCALE;
+let targetBloom = BASE_BLOOM;
+let burstLife = 0;
+let wasPinched = false;
+
+let leftSeenAt = 0;
+let rightSeenAt = 0;
+let leftLive = false;
+let rightLive = false;
+
+const HOLD_MS = 320;
+const drawPath = [];
+
+function toViewHand(hand) {
+    return hand.map(p => ({ x: 1 - p.x, y: p.y, z: p.z }));
+}
+
+function palmCenter(hand) {
+    const ids = [0, 5, 9, 13, 17];
+    let x = 0, y = 0, z = 0;
+    for (const i of ids) {
+        x += hand[i].x;
+        y += hand[i].y;
+        z += hand[i].z;
+    }
+    const n = ids.length;
+    return { x: x / n, y: y / n, z: z / n };
+}
+
+function palmTilt(hand) {
+    const wrist = hand[0];
+    const indexMcp = hand[5];
+    const pinkyMcp = hand[17];
+    const middleMcp = hand[9];
+
+    const ax = indexMcp.x - pinkyMcp.x;
+    const ay = indexMcp.y - pinkyMcp.y;
+    const az = indexMcp.z - pinkyMcp.z;
+
+    const bx = middleMcp.x - wrist.x;
+    const by = middleMcp.y - wrist.y;
+    const bz = middleMcp.z - wrist.z;
+
+    const nx = ay * bz - az * by;
+    const ny = az * bx - ax * bz;
+    const nz = ax * by - ay * bx;
+    const len = Math.hypot(nx, ny, nz) || 1;
+    return { nx: nx / len, ny: ny / len, nz: nz / len };
+}
+
+function pinchDistance(hand) {
+    const a = hand[4];
+    const b = hand[8];
+    return Math.hypot(a.x - b.x, a.y - b.y, (a.z - b.z) * 0.7);
+}
+
+function resetTipFilter() {
+    filterTipX.reset();
+    filterTipY.reset();
+}
+
+function resetPalmFilters() {
+    filterX.reset();
+    filterY.reset();
+    filterRx.reset();
+    filterRy.reset();
+    filterPinch.reset();
+}
+
+function resetDrawing() {
+    drawPath.length = 0;
+    tipWorld = null;
+    drawingActive = false;
+    lastMovingAt = 0;
+    drawHint = { cx: 0.5, cy: 0.5, r: 0, completeness: 0 };
+    trailGeo.setDrawRange(0, 0);
+    trailMat.opacity = 0;
+    ghostRing.visible = false;
+    ghostRing.material.opacity = 0;
+}
+
+function spawnSpark(x, y, z, opts = {}) {
+    const i = sparkHead;
+    sparkHead = (sparkHead + 1) % SPARK_MAX;
+    const jitter = opts.jitter ?? 0.05;
+    sparkPos[i * 3]     = x + (Math.random() - 0.5) * jitter;
+    sparkPos[i * 3 + 1] = y + (Math.random() - 0.5) * jitter;
+    sparkPos[i * 3 + 2] = z + (Math.random() - 0.5) * jitter * 0.45;
+    if (opts.outward) {
+        const a = opts.angle ?? Math.random() * Math.PI * 2;
+        const spd = (opts.speed ?? 1) * (0.45 + Math.random() * 0.85);
+        sparkVel[i * 3]     = Math.cos(a) * spd;
+        sparkVel[i * 3 + 1] = Math.sin(a) * spd + 0.12;
+        sparkVel[i * 3 + 2] = (Math.random() - 0.5) * 0.35;
+    } else {
+        sparkVel[i * 3]     = (Math.random() - 0.5) * 0.55;
+        sparkVel[i * 3 + 1] = 0.35 + Math.random() * 0.95;
+        sparkVel[i * 3 + 2] = (Math.random() - 0.5) * 0.32;
+    }
+    sparkMaxLife[i] = opts.life ?? (0.28 + Math.random() * 0.5);
+    sparkLife[i] = sparkMaxLife[i];
+}
+
+function trimPath(now) {
+    while (drawPath.length > 2 && now - drawPath[0].t > PATH_HARD_MS) drawPath.shift();
+    while (drawPath.length > 28 && now - drawPath[0].t > PATH_WINDOW_MS) drawPath.shift();
+    while (drawPath.length > 180) drawPath.shift();
+}
+
+// Practical circle detector: length + angular sweep + close-the-loop, not a perfect fit
+function analyzePath(path) {
+    const n = path.length;
+    const empty = { ok: false, cx: 0.5, cy: 0.5, r: 0, sweep: 0, completeness: 0 };
+    if (n < 10) return empty;
+
+    let cx = 0, cy = 0;
+    for (let i = 0; i < n; i++) {
+        cx += path[i].x;
+        cy += path[i].y;
+    }
+    cx /= n;
+    cy /= n;
+
+    const rs = new Array(n);
+    let rSum = 0, rMax = 0;
+    for (let i = 0; i < n; i++) {
+        const r = Math.hypot(path[i].x - cx, path[i].y - cy);
+        rs[i] = r;
+        rSum += r;
+        if (r > rMax) rMax = r;
+    }
+    const rMean = rSum / n;
+
+    let pathLen = 0;
+    for (let i = 1; i < n; i++) {
+        pathLen += Math.hypot(path[i].x - path[i - 1].x, path[i].y - path[i - 1].y);
+    }
+
+    let prev = Math.atan2(path[0].y - cy, path[0].x - cx);
+    let acc = 0;
+    let pos = 0, neg = 0;
+    for (let i = 1; i < n; i++) {
+        const a = Math.atan2(path[i].y - cy, path[i].x - cx);
+        let d = a - prev;
+        if (d > Math.PI) d -= Math.PI * 2;
+        if (d < -Math.PI) d += Math.PI * 2;
+        acc += d;
+        if (d > 0) pos += d;
+        else neg += -d;
+        prev = a;
+    }
+    const absSweep = Math.abs(acc);
+    const dominant = Math.max(pos, neg);
+    const reverse = Math.min(pos, neg);
+
+    let varR = 0;
+    for (let i = 0; i < n; i++) varR += (rs[i] - rMean) * (rs[i] - rMean);
+    const circ = rMean > 0.001 ? Math.sqrt(varR / n) / rMean : 1;
+
+    const closeDist = Math.hypot(path[n - 1].x - path[0].x, path[n - 1].y - path[0].y);
+    const duration = (path[n - 1].t - path[0].t) * 0.001;
+    const diameter = Math.max(rMean * 2, 0.001);
+
+    const sweepScore = Math.min(1, absSweep / (320 * Math.PI / 180));
+    const lenScore = Math.min(1, pathLen / (1.85 * diameter));
+    const completeness = sweepScore * 0.65 + lenScore * 0.35;
+
+    const sizeOk = rMean >= MIN_CIRCLE_R && rMean <= MAX_CIRCLE_R;
+    const lenOk = pathLen >= 1.65 * diameter;
+    const sweepOk = absSweep >= (295 * Math.PI / 180);
+    const reverseOk = reverse <= dominant * 0.45 + 0.2;
+    const closeOk = closeDist <= Math.max(0.09, rMean * 0.85) || absSweep >= (325 * Math.PI / 180);
+    const circOk = circ < 0.58;
+    const durOk = duration >= 0.28;
+    const notTiny = rMax > 0.05 && pathLen > 0.22;
+
+    return {
+        ok: sizeOk && lenOk && sweepOk && reverseOk && closeOk && circOk && durOk && notTiny && n >= 16,
+        cx, cy, r: rMean, sweep: absSweep, completeness, pathLen
+    };
+}
+
+function updateTrailLine(path, fade, completeness) {
+    const n = Math.min(path.length, TRAIL_MAX);
+    if (n < 2 || fade <= 0.02) {
+        trailGeo.setDrawRange(0, 0);
+        trailMat.opacity = 0;
+        return;
+    }
+    const start = path.length - n;
+    for (let i = 0; i < n; i++) {
+        const p = path[start + i];
+        trailPos[i * 3]     = p.wx;
+        trailPos[i * 3 + 1] = p.wy;
+        trailPos[i * 3 + 2] = p.wz;
+    }
+    trailGeo.attributes.position.needsUpdate = true;
+    trailGeo.setDrawRange(0, n);
+    trailMat.opacity = fade * (0.4 + completeness * 0.55);
+}
+
+function beginForming(circle) {
+    portalState = STATE_FORMING;
+    formingT = 0;
+    trailFade = 1;
+    drawingActive = false;
+    lastIgniteAt = performance.now();
+
+    const w = nxToWorld(circle.cx, circle.cy, 0);
+    targetX = w.x;
+    targetY = w.y;
+    targetRotX = 0;
+    targetRotY = 0;
+    shieldPivot.position.set(w.x, w.y, 0);
+    shieldPivot.rotation.set(0, 0, 0);
+
+    const worldR = circle.r * ((8.5 + 5.2) * 0.5);
+    const matchScale = THREE.MathUtils.clamp(worldR / 3.28, 0.35, 1.15);
+    formedScale = THREE.MathUtils.clamp(
+        THREE.MathUtils.mapLinear(circle.r, MIN_CIRCLE_R, 0.28, 0.75, 1.55),
+        0.7, 1.6
+    );
+    currentScale = matchScale;
+    targetScale = formedScale;
+    shieldPivot.scale.setScalar(currentScale);
+
+    targetPortalVis = 0;
+    ignitionBoost = 1.35;
+    burstDuration = 0.8;
+    burstLife = 0.8;
+    wasPinched = false;
+    resetPalmFilters();
+
+    for (let i = 0; i < 96; i++) {
+        const a = (i / 96) * Math.PI * 2;
+        spawnSpark(
+            w.x + Math.cos(a) * worldR,
+            w.y + Math.sin(a) * worldR,
+            0.22,
+            { outward: true, speed: 1.35, angle: a, jitter: 0.08, life: 0.55 + Math.random() * 0.4 }
+        );
+    }
+}
+
+function closePortal() {
+    portalState = STATE_IDLE;
+    targetPortalVis = 0;
+    targetScale = BASE_SCALE;
+    formedScale = BASE_SCALE;
+    targetBloom = BASE_BLOOM;
+    ignitionBoost = 0;
+    wasPinched = false;
+    trailFade = 0;
+    bothLostSince = 0;
+    resetDrawing();
+    resetPalmFilters();
+    resetTipFilter();
+}
+
+function updateHud() {
+    if (portalState === STATE_IDLE) {
+        hudSub.textContent = 'Show both hands, then draw a circle with your right finger';
+        if (!leftLive && !rightLive) statusEl.textContent = 'Show both hands to the camera';
+        else if (!leftLive) statusEl.textContent = 'Left hand needed';
+        else if (!rightLive) statusEl.textContent = 'Right hand: draw a circle';
+        else statusEl.textContent = 'Draw a circle with your right finger';
+    } else if (portalState === STATE_DRAWING) {
+        hudSub.textContent = 'Keep circling… fire follows your hand';
+        statusEl.textContent = 'Keep circling… fire follows your hand';
+    } else if (portalState === STATE_FORMING) {
+        hudSub.textContent = 'Portal opening';
+        statusEl.textContent = 'Portal opening';
+    } else {
+        hudSub.textContent = 'Right hand: move & tilt · Left hand: pinch to zoom';
+        if (!leftLive && !rightLive) statusEl.textContent = 'Portal open — show a hand to control';
+        else if (!leftLive) statusEl.textContent = 'Left hand: pinch to zoom';
+        else if (!rightLive) statusEl.textContent = 'Right hand: move the portal';
+        else statusEl.textContent = '';
+    }
+}
+
+function drawFireOverlay(path, tip, fade) {
+    if (fade <= 0.02 || path.length < 2) return;
+    camCtx.save();
+    camCtx.globalAlpha = fade;
+    camCtx.lineCap = 'round';
+    camCtx.lineJoin = 'round';
+    camCtx.shadowColor = '#ff5500';
+    camCtx.shadowBlur = 18;
+    camCtx.strokeStyle = 'rgba(255, 190, 70, 0.7)';
+    camCtx.lineWidth = 3.5;
+    camCtx.beginPath();
+    for (let i = 0; i < path.length; i++) {
+        const x = path[i].x * camCanvas.width;
+        const y = path[i].y * camCanvas.height;
+        if (i === 0) camCtx.moveTo(x, y);
+        else camCtx.lineTo(x, y);
+    }
+    camCtx.stroke();
+    if (tip) {
+        camCtx.fillStyle = 'rgba(255, 235, 170, 0.95)';
+        camCtx.shadowBlur = 24;
+        camCtx.beginPath();
+        camCtx.arc(tip.x * camCanvas.width, tip.y * camCanvas.height, 6, 0, Math.PI * 2);
+        camCtx.fill();
+    }
+    camCtx.restore();
+}
+
+function drawPalmMarker(hand, color) {
+    const p = palmCenter(hand);
+    const x = p.x * camCanvas.width;
+    const y = p.y * camCanvas.height;
+    camCtx.strokeStyle = color;
+    camCtx.shadowColor = color;
+    camCtx.shadowBlur = 12;
+    camCtx.lineWidth = 2;
+    camCtx.beginPath();
+    camCtx.arc(x, y, 16, 0, Math.PI * 2);
+    camCtx.stroke();
+    camCtx.beginPath();
+    camCtx.arc(x, y, 3, 0, Math.PI * 2);
+    camCtx.fillStyle = color;
+    camCtx.fill();
+    camCtx.shadowBlur = 0;
+}
+
+function onResults(results) {
+    const now = performance.now();
+    const tSec = now * 0.001;
+
+    if (results.image) {
+        const w = results.image.width || 640;
+        const h = results.image.height || 480;
+        if (camCanvas.width !== w || camCanvas.height !== h) {
+            camCanvas.width = w;
+            camCanvas.height = h;
+        }
+        camCtx.save();
+        camCtx.scale(-1, 1);
+        camCtx.drawImage(results.image, -w, 0, w, h);
+        camCtx.restore();
+    }
+
+    const rawHands = results.multiHandLandmarks || [];
+    const handed = results.multiHandedness || [];
+    const hands = rawHands.map(toViewHand);
+
+    let leftHand = null;
+    let rightHand = null;
+
+    if (hands.length === 2) {
+        const a = palmCenter(hands[0]);
+        const b = palmCenter(hands[1]);
+        if (a.x <= b.x) {
+            leftHand = hands[0];
+            rightHand = hands[1];
+        } else {
+            leftHand = hands[1];
+            rightHand = hands[0];
+        }
+    } else if (hands.length === 1) {
+        const label = handed[0] && handed[0].label;
+        if (label === 'Left') leftHand = hands[0];
+        else if (label === 'Right') rightHand = hands[0];
+        else if (palmCenter(hands[0]).x < 0.5) leftHand = hands[0];
+        else rightHand = hands[0];
+    }
+
+    if (leftHand) leftSeenAt = now;
+    if (rightHand) rightSeenAt = now;
+
+    leftLive = now - leftSeenAt < HOLD_MS;
+    rightLive = now - rightSeenAt < HOLD_MS;
+    dotLeft.classList.toggle('active', leftLive);
+    dotRight.classList.toggle('active', rightLive);
+
+    if (leftLive || rightLive) bothLostSince = 0;
+    else if (bothLostSince === 0) bothLostSince = now;
+
+    // Idle → drawing only when BOTH hands are in frame
+    if (portalState === STATE_IDLE && leftHand && rightHand) {
+        portalState = STATE_DRAWING;
+        resetDrawing();
+        resetTipFilter();
+        trailFade = 1;
+        lastMovingAt = now;
+    }
+
+    // Drawing: track right index fingertip, spawn fire, detect a closed circle
+    if (portalState === STATE_DRAWING) {
+        if (!leftLive && !rightLive) {
+            portalState = STATE_IDLE;
+            resetDrawing();
+            trailFade = 0;
+        } else if (rightHand) {
+            const tip = rightHand[8];
+            const nx = filterTipX.filter(tip.x, tSec);
+            const ny = filterTipY.filter(tip.y, tSec);
+            const w = nxToWorld(nx, ny, 0.22);
+            tipWorld = w;
+            drawingActive = true;
+
+            const last = drawPath[drawPath.length - 1];
+            const dist = last ? Math.hypot(nx - last.x, ny - last.y) : 1;
+            if (!last || dist > MIN_SAMPLE_DIST) {
+                drawPath.push({ x: nx, y: ny, t: now, wx: w.x, wy: w.y, wz: w.z });
+                lastMovingAt = now;
+            } else if (dist > 0.0015) {
+                lastMovingAt = now;
+            }
+            trimPath(now);
+
+            const hint = analyzePath(drawPath);
+            drawHint = hint;
+            if (
+                hint.ok &&
+                now - lastIgniteAt > 1200
+            ) {
+                beginForming(hint);
+            }
+
+            drawFireOverlay(drawPath, { x: nx, y: ny }, trailFade);
+        } else {
+            drawingActive = false;
+            tipWorld = null;
+            if (!rightLive) {
+                portalState = STATE_IDLE;
+                resetDrawing();
+                trailFade = 0;
+            } else if (lastMovingAt && now - lastMovingAt > STALL_MS) {
+                resetDrawing();
+                trailFade = 1;
+                lastMovingAt = now;
+            }
+        }
+
+        if (portalState === STATE_DRAWING && lastMovingAt && now - lastMovingAt > STALL_MS && drawPath.length > 3) {
+            resetDrawing();
+            trailFade = 1;
+            lastMovingAt = now;
+        }
+    }
+
+    // Open: right palm moves/tilts, left pinch zooms — pinch does not create the portal
+    if (portalState === STATE_OPEN) {
+        if (rightHand) {
+            const palm = palmCenter(rightHand);
+            const tilt = palmTilt(rightHand);
+            const x = filterX.filter((palm.x - 0.5) * 8.5, tSec);
+            const y = filterY.filter((0.5 - palm.y) * 5.2, tSec);
+            const rx = filterRx.filter(THREE.MathUtils.clamp(-tilt.ny * 1.15, -0.55, 0.55), tSec);
+            const ry = filterRy.filter(THREE.MathUtils.clamp(tilt.nx * 1.15, -0.7, 0.7), tSec);
+            targetX = x;
+            targetY = y;
+            targetRotX = rx;
+            targetRotY = ry;
+        }
+
+        if (leftHand) {
+            const raw = pinchDistance(leftHand);
+            const d = filterPinch.filter(raw, tSec);
+            const pinch = THREE.MathUtils.clamp(
+                THREE.MathUtils.mapLinear(d, 0.025, 0.16, 1, 0),
+                0, 1
+            );
+            targetScale = THREE.MathUtils.lerp(formedScale, formedScale * 1.75, pinch);
+            targetBloom = THREE.MathUtils.lerp(BASE_BLOOM, 3.1, pinch * pinch);
+            if (pinch > 0.82 && !wasPinched) {
+                burstDuration = 0.55;
+                burstLife = 0.55;
+            }
+            wasPinched = pinch > 0.72;
+            const thumb = leftHand[4];
+            const index = leftHand[8];
+            camCtx.strokeStyle = `rgba(255, 200, 80, ${0.35 + pinch * 0.55})`;
+            camCtx.lineWidth = 2;
+            camCtx.beginPath();
+            camCtx.moveTo(thumb.x * camCanvas.width, thumb.y * camCanvas.height);
+            camCtx.lineTo(index.x * camCanvas.width, index.y * camCanvas.height);
+            camCtx.stroke();
+        } else if (now - leftSeenAt > HOLD_MS) {
+            wasPinched = false;
+            targetScale = formedScale;
+            targetBloom = BASE_BLOOM;
+        }
+
+        if (!leftLive && !rightLive && bothLostSince && now - bothLostSince > HANDS_LOST_CLOSE_MS) {
+            closePortal();
+        }
+    }
+
+    // Gold = move (right), cyan = zoom (left). Skip gold on the drawing fingertip.
+    if (leftHand) drawPalmMarker(leftHand, '#66ccff');
+    if (rightHand && portalState !== STATE_DRAWING) drawPalmMarker(rightHand, '#ffaa00');
+
+    if (portalState === STATE_FORMING) {
+        drawFireOverlay(drawPath, null, trailFade);
+    }
+
+    updateHud();
+}
+
 const handsDetector = new Hands({
     locateFile: (f) => `https://cdn.jsdelivr.net/npm/@mediapipe/hands/${f}`
 });
 handsDetector.setOptions({
+    selfieMode: false,
     maxNumHands: 2,
     modelComplexity: 1,
-    minDetectionConfidence: 0.65,
-    minTrackingConfidence: 0.6
+    minDetectionConfidence: 0.6,
+    minTrackingConfidence: 0.5
 });
 handsDetector.onResults(onResults);
 
@@ -427,73 +1183,161 @@ const cam = new Camera(videoEl, {
     onFrame: async () => {
         await handsDetector.send({ image: videoEl });
     },
-    width: 640, height: 480
+    width: 960,
+    height: 540,
+    facingMode: 'user'
 });
 
 cam.start()
-    .then(() => { statusEl.textContent = 'Show your hands to the camera'; })
+    .then(() => { statusEl.textContent = 'Show both hands to the camera'; })
     .catch(err => {
         console.error(err);
         statusEl.textContent = 'Camera access denied — please allow camera';
     });
 
-// ── ANIMATION LOOP ────────────────────────────────────────────
+const clock = new THREE.Clock();
+const tmpColor = new THREE.Color();
+
 function animate() {
     requestAnimationFrame(animate);
-    const t = performance.now() * 0.001;
+    const dt = Math.min(clock.getDelta(), 0.05);
+    const t = clock.elapsedTime;
 
-    // Smooth position & rotation
-    shieldPivot.position.x = THREE.MathUtils.lerp(shieldPivot.position.x, targetX, 0.12);
-    shieldPivot.position.y = THREE.MathUtils.lerp(shieldPivot.position.y, targetY, 0.12);
-    shieldPivot.rotation.y = THREE.MathUtils.lerp(shieldPivot.rotation.y, targetRotY, 0.08);
-    shieldPivot.rotation.x = THREE.MathUtils.lerp(shieldPivot.rotation.x, targetRotX, 0.08);
+    // Forming: fire trail fades out while the mandala fades in
+    if (portalState === STATE_FORMING) {
+        formingT += dt;
+        const u = THREE.MathUtils.clamp(formingT / FORMING_DURATION, 0, 1);
+        trailFade = 1 - u;
+        const eased = u * u * (3 - 2 * u);
+        targetPortalVis = eased;
+        if (u >= 1) {
+            portalState = STATE_OPEN;
+            trailFade = 0;
+            targetPortalVis = 1;
+            resetDrawing();
+            bothLostSince = 0;
+        }
+    }
 
-    // Smooth scale
-    currentScale = THREE.MathUtils.lerp(currentScale, targetScale, 0.12);
-    shieldPivot.scale.setScalar(currentScale);
+    ignitionBoost = THREE.MathUtils.lerp(ignitionBoost, 0, 1 - Math.exp(-2.4 * dt));
 
-    // Bloom flicker
-    const flickerBloom = targetBloom + Math.sin(t * 22) * 0.6;
-    bloom.strength = THREE.MathUtils.lerp(bloom.strength, flickerBloom, 0.15);
+    const visRate = targetPortalVis >= portalVis ? 5.5 : 2.2;
+    portalVis = THREE.MathUtils.lerp(portalVis, targetPortalVis, 1 - Math.exp(-visRate * dt));
 
-    // Color pulse — shifts orange → white at high bloom
-    const intensity = Math.min(1, (bloom.strength - 2.5) / 6);
-    const col = new THREE.Color().setHSL(0.08 - intensity * 0.05, 1, 0.5 + intensity * 0.4);
-    layers.forEach(l => l.m.material.color.copy(col));
+    if (portalState === STATE_OPEN || portalState === STATE_FORMING) {
+        shieldPivot.position.x = THREE.MathUtils.lerp(shieldPivot.position.x, targetX, 1 - Math.exp(-8 * dt));
+        shieldPivot.position.y = THREE.MathUtils.lerp(shieldPivot.position.y, targetY, 1 - Math.exp(-8 * dt));
+        shieldPivot.rotation.x = THREE.MathUtils.lerp(shieldPivot.rotation.x, targetRotX, 1 - Math.exp(-6 * dt));
+        shieldPivot.rotation.y = THREE.MathUtils.lerp(shieldPivot.rotation.y, targetRotY, 1 - Math.exp(-6 * dt));
+        currentScale = THREE.MathUtils.lerp(currentScale, targetScale, 1 - Math.exp(-5 * dt));
+        shieldPivot.scale.setScalar(currentScale);
+    }
 
-    // Rotate layers
-    layers.forEach((l, i) => {
-        l.m.rotation.z += l.sp * 0.012;
-        l.m.position.z = (i * 0.14) + Math.sin(t * 2.5 + i) * 0.07;
+    const drawingHeat = (portalState === STATE_DRAWING && drawingActive) ? 0.18 : 0;
+    const flicker = targetBloom + ignitionBoost + drawingHeat + Math.sin(t * 3.2) * 0.08;
+    bloom.strength = THREE.MathUtils.lerp(bloom.strength, flicker, 1 - Math.exp(-6 * dt));
+
+    const intensity = THREE.MathUtils.clamp((bloom.strength - BASE_BLOOM) / 2.2, 0, 1);
+    tmpColor.setHSL(0.085 - intensity * 0.04, 0.95, 0.52 + intensity * 0.18);
+    layers.forEach(l => {
+        if (l.mesh.material && l.mesh.material.color) l.mesh.material.color.copy(tmpColor);
+        l.mesh.rotation.z += l.spin * dt;
+        l.mesh.position.z = l.z + Math.sin(t * 0.7 + l.z * 8) * l.wobble;
     });
+    core.material.color.copy(tmpColor);
+    core.rotation.z -= 0.14 * dt;
 
-    // Orbital sparks
-    sparks.rotation.z += 0.04;
-    sparks.scale.setScalar(1 + Math.sin(t * 4) * 0.04);
+    const pos = embers.geometry.attributes.position.array;
+    for (let i = 0; i < emberCount; i++) {
+        emberAngle[i] += emberSpeed[i] * dt;
+        const r = emberRadius[i] + Math.sin(t * 0.9 + i) * 0.03;
+        pos[i * 3]     = Math.cos(emberAngle[i]) * r;
+        pos[i * 3 + 1] = Math.sin(emberAngle[i]) * r;
+        pos[i * 3 + 2] = emberZ[i] + Math.sin(t * 1.1 + i) * 0.04;
+    }
+    embers.geometry.attributes.position.needsUpdate = true;
 
-    // Burst effect on pinch
-    if (burstTimer > 0) {
-        burstMat.opacity = burstTimer / 8;
-        burst.scale.setScalar(1 + (8 - burstTimer) * 0.4);
-        burstTimer--;
+    if (burstLife > 0) {
+        burstLife -= dt;
+        const u = 1 - Math.max(burstLife, 0) / burstDuration;
+        burstMat.opacity = (1 - u) * 0.9;
+        const bpos = burst.geometry.attributes.position.array;
+        const dist = u * 3.4;
+        for (let i = 0; i < burstCount; i++) {
+            bpos[i * 3]     = burstDir[i].x * dist;
+            bpos[i * 3 + 1] = burstDir[i].y * dist;
+            bpos[i * 3 + 2] = 0.4 + burstDir[i].z * dist;
+        }
+        burst.geometry.attributes.position.needsUpdate = true;
     } else {
         burstMat.opacity = 0;
     }
 
-    // Fade shield if no hands detected for 2s
-    const timeSinceHand = performance.now() - lastHandTime;
-    const fadeAlpha = timeSinceHand > 2000
-        ? Math.max(0, 1 - (timeSinceHand - 2000) / 1000)
-        : 1;
-    shieldPivot.children.forEach(c => {
-        if (c.material) c.material.opacity = Math.min(0.9, fadeAlpha);
+    // Drawing-fire sparks at the fingertip
+    if (drawingActive && tipWorld && portalState === STATE_DRAWING) {
+        const n = Math.max(1, Math.round(9 * dt * 60));
+        for (let i = 0; i < n; i++) spawnSpark(tipWorld.x, tipWorld.y, tipWorld.z);
+        if (drawPath.length > 2) {
+            const p = drawPath[drawPath.length - 2];
+            spawnSpark(p.wx, p.wy, p.wz, { jitter: 0.03, life: 0.35 });
+            const along = drawPath[Math.floor(Math.random() * drawPath.length)];
+            spawnSpark(along.wx, along.wy, along.wz, { jitter: 0.06, life: 0.42 });
+        }
+    }
+
+    for (let i = 0; i < SPARK_MAX; i++) {
+        if (sparkLife[i] <= 0) {
+            sparkCol[i * 3] = sparkCol[i * 3 + 1] = sparkCol[i * 3 + 2] = 0;
+            continue;
+        }
+        sparkLife[i] -= dt;
+        const life01 = Math.max(sparkLife[i] / sparkMaxLife[i], 0);
+        sparkPos[i * 3]     += sparkVel[i * 3] * dt;
+        sparkPos[i * 3 + 1] += sparkVel[i * 3 + 1] * dt;
+        sparkPos[i * 3 + 2] += sparkVel[i * 3 + 2] * dt;
+        sparkVel[i * 3 + 1] += 0.85 * dt;
+        sparkVel[i * 3]     *= Math.pow(0.92, dt * 60);
+        sparkVel[i * 3 + 1] *= Math.pow(0.94, dt * 60);
+        sparkVel[i * 3 + 2] *= Math.pow(0.92, dt * 60);
+        const fade = portalState === STATE_FORMING ? life01 * trailFade : life01;
+        sparkCol[i * 3]     = (0.55 + 0.45 * life01) * fade;
+        sparkCol[i * 3 + 1] = (0.18 + 0.55 * life01) * fade;
+        sparkCol[i * 3 + 2] = 0.04 * fade;
+    }
+    sparkGeo.attributes.position.needsUpdate = true;
+    sparkGeo.attributes.color.needsUpdate = true;
+
+    const trailPathFade = (portalState === STATE_DRAWING || portalState === STATE_FORMING) ? trailFade : 0;
+    updateTrailLine(drawPath, trailPathFade, drawHint.completeness || 0);
+
+    if ((portalState === STATE_DRAWING || portalState === STATE_FORMING) && drawHint.r > MIN_CIRCLE_R * 0.7) {
+        const gw = nxToWorld(drawHint.cx, drawHint.cy, 0.18);
+        const worldR = drawHint.r * ((8.5 + 5.2) * 0.5);
+        ghostRing.visible = true;
+        ghostRing.position.set(gw.x, gw.y, gw.z);
+        const igniteExpand = portalState === STATE_FORMING ? 1 + (1 - trailFade) * 0.28 : 1;
+        ghostRing.scale.setScalar(Math.max(worldR, 0.15) * igniteExpand);
+        ghostRing.material.opacity = trailPathFade * (0.08 + drawHint.completeness * 0.42);
+        ghostRing.rotation.z += 0.2 * dt;
+    } else {
+        ghostRing.visible = false;
+        ghostRing.material.opacity = 0;
+    }
+
+    shieldPivot.visible = portalVis > 0.015 || burstLife > 0;
+    shieldPivot.traverse(obj => {
+        if (!obj.material || obj.material.userData.baseOpacity === undefined) return;
+        if (obj === burst) return;
+        const base = obj.material.userData.baseOpacity;
+        const extra = obj === core ? intensity * 0.35 : 0;
+        obj.material.opacity = Math.min(1, (base + extra) * portalVis);
     });
+    voidMat.opacity = voidMat.userData.baseOpacity * portalVis;
 
     composer.render();
 }
 animate();
 
-// ── RESIZE ────────────────────────────────────────────────────
 window.addEventListener('resize', () => {
     camera.aspect = window.innerWidth / window.innerHeight;
     camera.updateProjectionMatrix();
